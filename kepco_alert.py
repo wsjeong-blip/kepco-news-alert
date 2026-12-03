@@ -117,19 +117,28 @@ AFFIL_RE = re.compile(
     re.IGNORECASE)
 
 
-def classify(title):
-    """'strong'(A+B강) | 'broad'(A+B약) | None"""
-    if not A_RE.search(AFFIL_RE.sub(" ", title)):  # 계열사 이름은 지우고 A 확인
+SUMMARY_LEN = 300  # 요약은 앞부분 이만큼만 봄 (본문 전체를 보지 않음)
+
+
+def classify(title, summary=""):
+    """제목+요약에서 A와 B를 찾음 → 'strong'(A+B강) | 'broad'(A+B약) | None"""
+    text = f"{title} {summary[:SUMMARY_LEN]}"
+    if not A_RE.search(AFFIL_RE.sub(" ", text)):  # 계열사 이름은 지우고 A 확인
         return None
-    if B_STRONG_RE.search(title):
+    if B_STRONG_RE.search(text):
         return "strong"
-    if B_BROAD_RE.search(title):
+    if B_BROAD_RE.search(text):
         return "broad"
     return None
 
 
-def is_target(title):
-    return classify(title) is not None
+def is_target(title, summary=""):
+    return classify(title, summary) is not None
+
+
+def found_in_summary(it):
+    """제목만으로는 조건이 안 되고 요약 덕분에 잡혔으면 True"""
+    return not it.get("kind") and classify(it["title"]) is None and bool(it.get("summary"))
 
 
 def outlet_of(url):
@@ -204,9 +213,10 @@ def log_source(name, ok, n=0, note=""):
     progress(f"{name}: {'성공' if ok else '실패'} {n}건 {note}")
 
 
-def item(id_, title, link, dom, date, via, kind=None, src_name=None):
+def item(id_, title, link, dom, date, via, kind=None, src_name=None, summary=""):
     return {"id": id_ or link, "title": title, "link": link, "outlet": dom,
-            "date": date, "via": via, "kind": kind, "src_name": src_name}  # kind: 미리 정한 알림 종류 (다크웹용)
+            "date": date, "via": via, "kind": kind, "src_name": src_name,
+            "summary": summary}  # kind: 미리 정한 알림 종류 (다크웹용)
 
 
 def fetch_direct():
@@ -218,7 +228,8 @@ def fetch_direct():
             for it in ET.fromstring(http_get(url)).iter("item"):
                 link = (it.findtext("link") or "").strip()
                 got.append(item(link, clean(it.findtext("title")), link, dom,
-                                parse_date(it.findtext("pubDate")), "RSS"))
+                                parse_date(it.findtext("pubDate")), "RSS",
+                                summary=clean(it.findtext("description"))[:SUMMARY_LEN]))
             items += got
             log_source(name, True, len(got), "전체기사 피드")
         except Exception as e:
@@ -299,11 +310,12 @@ def fetch_naver():
             for it in raw:
                 orig = it.get("originallink") or it.get("link") or ""
                 title = clean(it.get("title"))
+                summary = clean(it.get("description"))
                 dom = outlet_of(orig) or "_other"
                 sname = OUTLETS[dom][0] if dom != "_other" else host_name(orig)
-                combo += is_target(title)
+                combo += is_target(title, summary)
                 items.append(item(orig, title, orig, dom, parse_date(it.get("pubDate")),
-                                  "네이버", None, sname))
+                                  "네이버", None, sname, summary))
             log_source(name, True, len(raw), f"전체 {len(raw)}건 중 A+B 조합 {combo}건")
         except Exception as e:
             log_source(name, False, 0, str(e)[:120])
@@ -380,10 +392,13 @@ def send_telegram(it):
     name, cat = OUTLETS[it["outlet"]]
     name = it.get("src_name") or name
     when = it["date"].astimezone(KST).strftime("%m/%d %H:%M") if it["date"] else ""
-    kind = it.get("kind") or classify(it["title"])
+    kind = it.get("kind") or classify(it["title"], it.get("summary", ""))
     icon = {"strong": "🚨 한전+보안", "broad": "⚡ 한전+참고"}[kind]
-    send_text(f"{icon} [{cat}] {html.escape(name)}\n<b>{html.escape(it['title'])}</b>\n{when}\n"
-              f"<a href=\"{html.escape(it['link'])}\">기사 보기</a>")
+    extra = ""
+    if found_in_summary(it):  # 제목엔 없고 요약에서 찾은 경우 요약 일부를 같이 보여줌
+        extra = f"🔎 요약에서 발견: {html.escape(it['summary'][:120])}…\n"
+    send_text(f"{icon} [{cat}] {html.escape(name)}\n<b>{html.escape(it['title'])}</b>\n"
+              f"{extra}{when}\n<a href=\"{html.escape(it['link'])}\">기사 보기</a>")
 
 
 def tg_call(method, params=None):
@@ -452,7 +467,7 @@ def write_report(items, matched, new, sent, first_run, tg_errors, test_result=No
         lines.append("이번 실행에서 새 기사 없음")
     if new:
         lines += [f"- [{it.get('src_name') or OUTLETS[it['outlet']][0]}] {it['title']} ({it['via']})"
-                  for it in new[:50]]
+                  + (" 🔎요약" if found_in_summary(it) else "") for it in new[:50]]
 
     report = "\n".join(lines)
     print(report)
@@ -485,7 +500,7 @@ def main():
     seen_titles = [bigrams(k[2:]) for k in seen if k.startswith("t:")]
     matched, new, similar = [], [], 0
     for it in items:
-        if not it["link"] or not (it["kind"] or is_target(it["title"])):
+        if not it["link"] or not (it["kind"] or is_target(it["title"], it.get("summary", ""))):
             continue
         if it["date"] and now - it["date"] > MAX_AGE:
             continue
