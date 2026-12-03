@@ -88,20 +88,22 @@ AFFILIATES = [
     "한전기술", "한전원자력연료", "한전MCS", "한전엠씨에스",
     "한전산업개발", "한전ENS", "한전FMS", "한전CSC", "한전전력연구원",
 ]
-# ── 알림 조건: 제목에 A와 B가 모두 있어야 함 ──
-# A: 한전 관련 (영문은 대소문자 구분 없음 → KEPCO, kepco, Kepco 모두 일치)
-A_KEYWORDS = ["한국전력공사", "한국전력", "한전", "KEPCO", "켑코", "Korea Electric Power",
-              "kepco.co.kr", "한전ON", "한전온", "SRM", "조달"]
+# ── 알림 조건 ──
+# A-핵심: 한전을 직접 가리키는 단어 (영문은 대소문자 구분 없음)
+A_CORE = ["한국전력공사", "한국전력", "한전", "KEPCO", "켑코", "Korea Electric Power",
+          "kepco.co.kr", "한전ON", "한전온"]
+# A-보조: 다른 기관에도 흔히 쓰이는 단어 → 제목에서 B-강과 함께 있을 때만 인정
+A_EXTRA = ["SRM", "조달"]
 # B-강: 보안 사고 관련 → 🚨
 B_STRONG = ["개인정보", "개인 정보", "고객정보", "고객 정보", "주민번호", "주민등록번호", "계좌번호",
             "다크웹", "darkweb", "dark web", "유출", "해킹", "해커", "침해", "랜섬웨어", "랜섬",
             "탈취", "털렸", "털린", "사이버", "악성코드", "피싱", "스미싱", "도용", "노출",
             "디도스", "DDoS", "크리덴셜", "보안사고", "보안 사고",
             "breach", "leak", "hack", "ransomware", "phishing", "cyber"]
-# B-약: 범위가 넓은 단어 → ⚡ (전기요금 '피해', 요금 '정보' 같은 기사도 걸릴 수 있음)
+# B-약: 범위가 넓은 단어 → 제목에서만 인정, ⚡
 B_BROAD = ["정보", "피해", "보안", "공격"]
 
-# 검색어 (네이버·구글): A 단어로 검색 후 제목에서 A+B 조합만 남김
+# 검색어 (네이버·구글): A 단어로 검색 후 조건에 맞는 것만 남김
 SEARCH_A = ["한국전력", "한전", "KEPCO", "켑코", "SRM", "조달"]
 
 
@@ -110,35 +112,31 @@ def _re(words):
                       re.IGNORECASE)
 
 
-A_RE, B_STRONG_RE, B_BROAD_RE = _re(A_KEYWORDS), _re(B_STRONG), _re(B_BROAD)
+A_CORE_RE, A_EXTRA_RE = _re(A_CORE), _re(A_EXTRA)
+B_STRONG_RE, B_BROAD_RE = _re(B_STRONG), _re(B_BROAD)
 AFFIL_RE = re.compile(
     "|".join(sorted(map(re.escape, AFFILIATES), key=len, reverse=True))
     + r"|KEPCO[\s\-]?(?:KPS|KDN|E&C|NF|ENS|MCS)",
     re.IGNORECASE)
 
 
-SUMMARY_LEN = 300  # 요약은 앞부분 이만큼만 봄 (본문 전체를 보지 않음)
-
-
-def classify(title, summary=""):
-    """제목+요약에서 A와 B를 찾음 → 'strong'(A+B강) | 'broad'(A+B약) | None"""
-    text = f"{title} {summary[:SUMMARY_LEN]}"
-    if not A_RE.search(AFFIL_RE.sub(" ", text)):  # 계열사 이름은 지우고 A 확인
-        return None
-    if B_STRONG_RE.search(text):
+def classify(title):
+    """제목만 보고 판단: 'strong'(🚨) | 'broad'(⚡) | None
+    A-핵심 + B-강 → 🚨 / A-핵심 + B-약 → ⚡ / A-보조 + B-강 → 🚨
+    """
+    t = AFFIL_RE.sub(" ", title)  # 계열사 이름은 지우고 판단
+    core_t = A_CORE_RE.search(t)
+    if core_t and B_STRONG_RE.search(title):
         return "strong"
-    if B_BROAD_RE.search(text):
+    if core_t and B_BROAD_RE.search(title):
         return "broad"
+    if A_EXTRA_RE.search(t) and B_STRONG_RE.search(title):
+        return "strong"
     return None
 
 
-def is_target(title, summary=""):
-    return classify(title, summary) is not None
-
-
-def found_in_summary(it):
-    """제목만으로는 조건이 안 되고 요약 덕분에 잡혔으면 True"""
-    return not it.get("kind") and classify(it["title"]) is None and bool(it.get("summary"))
+def is_target(title):
+    return classify(title) is not None
 
 
 def outlet_of(url):
@@ -213,10 +211,9 @@ def log_source(name, ok, n=0, note=""):
     progress(f"{name}: {'성공' if ok else '실패'} {n}건 {note}")
 
 
-def item(id_, title, link, dom, date, via, kind=None, src_name=None, summary=""):
+def item(id_, title, link, dom, date, via, kind=None, src_name=None):
     return {"id": id_ or link, "title": title, "link": link, "outlet": dom,
-            "date": date, "via": via, "kind": kind, "src_name": src_name,
-            "summary": summary}  # kind: 미리 정한 알림 종류 (다크웹용)
+            "date": date, "via": via, "kind": kind, "src_name": src_name}  # kind: 미리 정한 알림 종류 (다크웹용)
 
 
 def fetch_direct():
@@ -228,8 +225,7 @@ def fetch_direct():
             for it in ET.fromstring(http_get(url)).iter("item"):
                 link = (it.findtext("link") or "").strip()
                 got.append(item(link, clean(it.findtext("title")), link, dom,
-                                parse_date(it.findtext("pubDate")), "RSS",
-                                summary=clean(it.findtext("description"))[:SUMMARY_LEN]))
+                                parse_date(it.findtext("pubDate")), "RSS"))
             items += got
             log_source(name, True, len(got), "전체기사 피드")
         except Exception as e:
@@ -310,12 +306,11 @@ def fetch_naver():
             for it in raw:
                 orig = it.get("originallink") or it.get("link") or ""
                 title = clean(it.get("title"))
-                summary = clean(it.get("description"))
                 dom = outlet_of(orig) or "_other"
                 sname = OUTLETS[dom][0] if dom != "_other" else host_name(orig)
-                combo += is_target(title, summary)
+                combo += is_target(title)
                 items.append(item(orig, title, orig, dom, parse_date(it.get("pubDate")),
-                                  "네이버", None, sname, summary))
+                                  "네이버", None, sname))
             log_source(name, True, len(raw), f"전체 {len(raw)}건 중 A+B 조합 {combo}건")
         except Exception as e:
             log_source(name, False, 0, str(e)[:120])
@@ -392,13 +387,10 @@ def send_telegram(it):
     name, cat = OUTLETS[it["outlet"]]
     name = it.get("src_name") or name
     when = it["date"].astimezone(KST).strftime("%m/%d %H:%M") if it["date"] else ""
-    kind = it.get("kind") or classify(it["title"], it.get("summary", ""))
+    kind = it.get("kind") or classify(it["title"])
     icon = {"strong": "🚨 한전+보안", "broad": "⚡ 한전+참고"}[kind]
-    extra = ""
-    if found_in_summary(it):  # 제목엔 없고 요약에서 찾은 경우 요약 일부를 같이 보여줌
-        extra = f"🔎 요약에서 발견: {html.escape(it['summary'][:120])}…\n"
     send_text(f"{icon} [{cat}] {html.escape(name)}\n<b>{html.escape(it['title'])}</b>\n"
-              f"{extra}{when}\n<a href=\"{html.escape(it['link'])}\">기사 보기</a>")
+              f"{when}\n<a href=\"{html.escape(it['link'])}\">기사 보기</a>")
 
 
 def tg_call(method, params=None):
@@ -467,7 +459,7 @@ def write_report(items, matched, new, sent, first_run, tg_errors, test_result=No
         lines.append("이번 실행에서 새 기사 없음")
     if new:
         lines += [f"- [{it.get('src_name') or OUTLETS[it['outlet']][0]}] {it['title']} ({it['via']})"
-                  + (" 🔎요약" if found_in_summary(it) else "") for it in new[:50]]
+                  for it in new[:50]]
 
     report = "\n".join(lines)
     print(report)
@@ -500,7 +492,7 @@ def main():
     seen_titles = [bigrams(k[2:]) for k in seen if k.startswith("t:")]
     matched, new, similar = [], [], 0
     for it in items:
-        if not it["link"] or not (it["kind"] or is_target(it["title"], it.get("summary", ""))):
+        if not it["link"] or not (it["kind"] or is_target(it["title"])):
             continue
         if it["date"] and now - it["date"] > MAX_AGE:
             continue
