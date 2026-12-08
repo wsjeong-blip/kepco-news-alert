@@ -1,0 +1,56 @@
+name: Leak news digest
+
+# 공유 시각: 09·11·14·16·18시 (KST) = UTC 0·2·5·7·9시
+# GitHub 자동 실행은 늦거나 빠지는 일이 많아서, 공유 시각과 그다음 1시간 동안 20분마다 깨워 둠.
+# 실제 공유는 leak_scrap.py가 "아직 안 보낸 공유 시각"일 때만 1번 함 (나머지 실행은 바로 종료).
+on:
+  schedule:
+    - cron: "7,27,47 0,1,2,3,5,6,7,8,9,10 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "공유 시각과 상관없이 지금 바로 공유"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: leak-scrap
+  cancel-in-progress: false
+
+jobs:
+  digest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Share leak news (공유 시각이 아니면 바로 종료)
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_LEAK_BOT_TOKEN }}   # pipc_alert_bot 토큰
+          TELEGRAM_LEAK_CHAT_ID: ${{ secrets.TELEGRAM_LEAK_CHAT_ID }}
+          NAVER_CLIENT_ID: ${{ secrets.NAVER_CLIENT_ID }}
+          NAVER_CLIENT_SECRET: ${{ secrets.NAVER_CLIENT_SECRET }}
+          FORCE_SEND: ${{ inputs.force }}
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+
+          # 대기 중에 다른 실행이 기록을 올렸을 수 있으니 최신 기록으로 맞춤 (중복 공유 방지)
+          git pull -q --rebase || true
+
+          python leak_scrap.py
+
+          git add leak_seen.json 2>/dev/null || true
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -q -m "update leak_seen"
+          # 한전 알림이 seen.json을 수시로 올리므로 push가 밀리면 다시 받아서 재시도
+          for i in 1 2 3 4 5; do
+            git pull -q --rebase -X theirs && git push -q && exit 0
+            echo "저장 재시도 $i"; sleep $((i * 3))
+          done
+          echo "leak_seen.json 저장 실패"; exit 1
