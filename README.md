@@ -192,7 +192,6 @@ https://www.newsis.com/...
 | 후속 보도로 볼 단어 | `FOLLOW_WORDS` |
 | 후속 보도 끄기 (같은 사건은 무조건 1번만) | `SHOW_FOLLOWUP = False` |
 | 새 기사 없을 때 "없음" 메시지 끄기 | `SEND_EMPTY = False` |
-| 한 번에 보여줄 개수 | `MAX_NEW` / `MAX_FOLLOW` |
 | 사건 기억 기간 | `KEEP_DAYS` (기본 7일) |
 
 ## 문제 해결
