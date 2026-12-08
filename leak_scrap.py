@@ -31,8 +31,6 @@ KEEP_DAYS = 7                        # 공유한 기사·사건을 기억하는 
 FIRST_LOOKBACK = timedelta(hours=12)  # 첫 실행 때 거슬러 올라갈 시간
 MAX_LOOKBACK = timedelta(hours=24)   # 아무리 오래 쉬었어도 이 이상은 안 거슬러 올라감
 SIMILAR_TITLE = 0.5                  # 제목 글자쌍 유사도 (0~1, 높을수록 엄격)
-MAX_NEW = 30                         # 한 번에 보여줄 새 사건 최대 수
-MAX_FOLLOW = 15                      # 한 번에 보여줄 후속 보도 최대 수
 SHOW_FOLLOWUP = True                 # False면 이미 공유한 사건은 완전히 숨김
 SEND_EMPTY = True                    # 새 기사가 없어도 "없음" 메시지를 보낼지
 
@@ -265,14 +263,25 @@ def rep_key(it, far_future):
     return (CAT_RANK.get(cat, 4), "news.google.com" in it["link"], it["date"] or far_future)
 
 
+def same_incident(item_orgs, item_bgs, group_orgs, group_bgs):
+    """같은 사건인지 판단
+    - 기관명이 같으면 같은 사건
+    - 둘 다 기관명이 있는데 서로 다르면 다른 사건 (제목 형식이 비슷해도: 'A몰 1만명 유출' ≠ 'B카드 5만명 유출')
+    - 한쪽에 기관명이 없으면 제목 유사도로 판단"""
+    if orgs_match(item_orgs, group_orgs):
+        return True
+    if item_orgs and group_orgs:
+        return False
+    return any(similar(a, b) for a in item_bgs for b in group_bgs)
+
+
 def cluster(items):
     """같은 사건끼리 묶음: 제목이 비슷하거나, 기관·회사 이름이 같으면 같은 사건"""
     groups = []
     for it in items:
         it["bg"], it["orgs"] = bigrams(norm_title(it["title"])), org_tokens(it["title"])
         for g in groups:
-            if orgs_match(it["orgs"], g["orgs"]) or any(similar(it["bg"], o["bg"])
-                                                       for o in g["items"][:15]):
+            if same_incident(it["orgs"], [it["bg"]], g["orgs"], [o["bg"] for o in g["items"][:15]]):
                 g["items"].append(it)
                 if not g["orgs"]:
                     g["orgs"] = list(it["orgs"])
@@ -292,9 +301,8 @@ def new_follow_words(title, inc):
 def match_incident(g, incidents):
     """이미 공유한 사건 중 같은 사건이 있으면 반환"""
     for inc in incidents:
-        inc_bg = [bigrams(t) for t in inc["titles"][-20:]]
-        if orgs_match(g["orgs"], inc["orgs"]) or any(
-                similar(it["bg"], b) for it in g["items"][:15] for b in inc_bg):
+        if same_incident(g["orgs"], [it["bg"] for it in g["items"][:15]],
+                         inc["orgs"], [bigrams(t) for t in inc["titles"][-20:]]):
             return inc
     return None
 
@@ -427,7 +435,7 @@ def main():
 
     new_groups.sort(key=lambda g: -len(g["items"]))      # 많이 보도된 사건 먼저
     follow_groups.sort(key=lambda g: -len(g["items"]))
-    show_new, show_follow = new_groups[:MAX_NEW], follow_groups[:MAX_FOLLOW]
+    show_new, show_follow = new_groups, follow_groups   # 개수 제한 없이 전부 (길면 메시지만 나눠 보냄)
 
     # 6) 메시지
     head = (f"🛡 <b>개인정보 유출 기사</b> {now.strftime('%m/%d %H:%M')}\n"
@@ -435,8 +443,6 @@ def main():
             f"새 사건 {len(new_groups)}건 · 후속 {len(follow_groups)}건</i>")
     blocks = [head]
     blocks += [line(i, g) for i, g in enumerate(show_new, 1)]
-    if len(new_groups) > MAX_NEW:
-        blocks.append(f"…새 사건 {len(new_groups) - MAX_NEW}건 더 (GitHub Summary 참고)")
     if show_follow:
         blocks.append("🔁 <b>후속 보도</b> (이미 공유한 사건의 새 소식)")
         blocks += [line(i, g) for i, g in enumerate(show_follow, 1)]
