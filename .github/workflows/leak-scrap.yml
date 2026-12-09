@@ -1,15 +1,15 @@
 name: Leak news digest
 
-# 공유 시각: 09·11·14·16·18시 (KST) = UTC 0·2·5·7·9시
-# GitHub 자동 실행은 늦거나 빠지는 일이 많아서, 공유 시각과 그다음 1시간 동안 20분마다 깨워 둠.
-# 실제 공유는 leak_scrap.py가 "아직 안 보낸 공유 시각"일 때만 1번 함 (나머지 실행은 바로 종료).
+# 공유 시각: 08:30 · 14:00 · 18:00 (KST)
+# - 정시 실행: cron-job.org가 공유 시각에 GitHub API로 이 워크플로를 실행 (force=false)
+#   (GitHub 자체 예약 실행(schedule)은 늦거나 빠지는 일이 많아 쓰지 않음)
+# - 예비 실행: 정시 실행이 실패하면 kepco-alert.yml 루프가 10분 뒤 대신 보냄
+# - 수동 실행: Actions → Run workflow (기본 force=true → 시간과 상관없이 바로 공유)
 on:
-  schedule:
-    - cron: "7,27,47 0,1,2,3,5,6,7,8,9,10 * * *"
   workflow_dispatch:
     inputs:
       force:
-        description: "공유 시각과 상관없이 지금 바로 공유"
+        description: "공유 시각과 상관없이 지금 바로 공유 (cron-job.org 정시 실행은 false로 호출)"
         type: boolean
         default: true
 
@@ -29,7 +29,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - name: Share leak news (공유 시각이 아니면 바로 종료)
+      - name: Share leak news
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_LEAK_BOT_TOKEN }}   # pipc_alert_bot 토큰
           TELEGRAM_LEAK_CHAT_ID: ${{ secrets.TELEGRAM_LEAK_CHAT_ID }}
