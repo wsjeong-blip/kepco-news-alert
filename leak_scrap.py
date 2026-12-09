@@ -1,6 +1,6 @@
 """개인정보 유출 기사 모음 → 텔레그램 (하루 5번 정리해서 공유)
 - 공유 시각: 08:30·14:00·18:00 (KST). 직전 공유 이후 새로 나온 유출 기사만 대상
-- 정시 실행: cron-job.org가 공유 시각에 leak-scrap.yml을 실행 / 예비: 한전 루프가 10분 뒤 확인
+- 정시 실행: cron-job.org가 공유 시각에 leak-scrap.yml을 실행 (GitHub 자체 예약 실행은 쓰지 않음)
 - 같은 사건(언론사만 다르고 내용이 같은 기사)은 대표 1건 + "외 N건"으로 묶음
 - 이미 공유한 사건의 기사는 숨기고, 새 내용이 있으면 "🔁 후속 보도"로 1줄만 표시
 - 수집 함수·언론사 목록은 kepco_alert.py 것을 그대로 사용
@@ -9,7 +9,7 @@
   TELEGRAM_BOT_TOKEN, TELEGRAM_LEAK_CHAT_ID  (필수: 워크플로에서 pipc_alert_bot 토큰을 넣어줌)
   NAVER_CLIENT_ID, NAVER_CLIENT_SECRET       (선택: 없으면 네이버는 건너뜀)
   FORCE_SEND=true                            (선택: 공유 시각과 상관없이 지금 바로 공유)
-  LEAK_MIN_DELAY=10                          (선택: 공유 시각 + N분이 지나야 보냄. 한전 루프 예비 실행용)
+  LEAK_MIN_DELAY=10                          (선택: 공유 시각 + N분이 지나야 보냄. 예비 실행을 붙일 때 사용)
 """
 import html
 import json
