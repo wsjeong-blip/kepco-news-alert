@@ -1,5 +1,6 @@
 """개인정보 유출 기사 모음 → 텔레그램 (하루 5번 정리해서 공유)
-- 공유 시각: 09·11·14·16·18시 (KST). 직전 공유 이후 새로 나온 유출 기사만 대상
+- 공유 시각: 08:30·14:00·18:00 (KST). 직전 공유 이후 새로 나온 유출 기사만 대상
+- 정시 실행: cron-job.org가 공유 시각에 leak-scrap.yml을 실행 / 예비: 한전 루프가 10분 뒤 확인
 - 같은 사건(언론사만 다르고 내용이 같은 기사)은 대표 1건 + "외 N건"으로 묶음
 - 이미 공유한 사건의 기사는 숨기고, 새 내용이 있으면 "🔁 후속 보도"로 1줄만 표시
 - 수집 함수·언론사 목록은 kepco_alert.py 것을 그대로 사용
@@ -8,6 +9,7 @@
   TELEGRAM_BOT_TOKEN, TELEGRAM_LEAK_CHAT_ID  (필수: 워크플로에서 pipc_alert_bot 토큰을 넣어줌)
   NAVER_CLIENT_ID, NAVER_CLIENT_SECRET       (선택: 없으면 네이버는 건너뜀)
   FORCE_SEND=true                            (선택: 공유 시각과 상관없이 지금 바로 공유)
+  LEAK_MIN_DELAY=10                          (선택: 공유 시각 + N분이 지나야 보냄. 한전 루프 예비 실행용)
 """
 import html
 import json
@@ -26,13 +28,14 @@ from kepco_alert import (DIRECT_FEEDS, KST, OUTLETS, clean, host_name, http_get,
 STATE_FILE = "leak_seen.json"
 
 # ── 자주 바꾸는 설정 ──
-SLOTS = [9, 11, 14, 16, 18]          # 공유 시각 (KST, 시 단위)
+SLOTS = ["08:30", "14:00", "18:00"]  # 공유 시각 (KST, "시:분")
 KEEP_DAYS = 7                        # 공유한 기사·사건을 기억하는 기간
 FIRST_LOOKBACK = timedelta(hours=12)  # 첫 실행 때 거슬러 올라갈 시간
 MAX_LOOKBACK = timedelta(hours=24)   # 아무리 오래 쉬었어도 이 이상은 안 거슬러 올라감
 SIMILAR_TITLE = 0.5                  # 제목 글자쌍 유사도 (0~1, 높을수록 엄격)
 SHOW_FOLLOWUP = True                 # False면 이미 공유한 사건은 완전히 숨김
 SEND_EMPTY = True                    # 새 기사가 없어도 "없음" 메시지를 보낼지
+EXCLUDE_OPINION = False              # True면 [사설]·[칼럼]·[기고]·[이주의 책] 등 의견·소개 기사 제외
 
 # 검색어
 NAVER_QUERIES = ["개인정보 유출", "고객정보 유출", "회원정보 유출", "해킹 정보 유출", "랜섬웨어 해킹"]
@@ -65,19 +68,28 @@ FOLLOW_WORDS = """조사 착수 수사 경찰 검찰 고발 고소 압수수색 
 ALIASES = {"한국전력공사": "한전", "한국전력": "한전", "KEPCO": "한전", "켑코": "한전",
            "개인정보보호위원회": "개보위", "개인정보위": "개보위", "우정사업본부": "우체국"}
 # 기관명이 아닌 흔한 단어 (이 단어로 시작하는 토큰은 기관명으로 보지 않음)
+# (1) 이 글자로 '시작'하는 단어는 기관명이 아님 (개인정보도, 고객정보, 털렸다, 뚫렸다, 2차피해 …)
 GENERIC = """개인 정보 고객 회원 이용자 주민 계좌 카드 번호 유출 해킹 해커 털 뚫 샜 새나 새어 탈취 노출
 랜섬 다크웹 텔레그램 pg 밴사 침해 사이버 보안 피해 2차 사고 조사 착수 단독 속보 종합 포토 특징주 이슈 심층 기획
-확인 우려 대책 보상 보험 사과 대국민 또 이번 결국 잇단 잇따 줄줄 연이 이어 공공 기관 공기업 기업 정부 국민
-금융 명의 도용 스미싱 피싱 보이스 개보위 경찰 수사 과징금 소송 집단 청문 국회 의원 직원 포함 까지 가능
-논란 의혹 협상 판매 거래 매물 건당 현장 점검 총력 선제 방지 예방 강화 체계 관리 실태 전면 개편 올해 최대
-역대 사상 수십 수백 수천 사실 전격 긴급 비상 불안 확산 파문 파장 후폭풍 여파 하락 급락 주가 증시 대응
-신고 통지 안내 주의 당부 의뢰 처분 제재 부과 검토 추진 마련 가동 시행 지원 제공 무상 무료 차단 방어
-조치 발생 정황 주장 의심 추정 등장 게시 공개 확보 사칭 악성 메일 문자 시스템 서버 홈페이지 사이트 앱
-전산 내부 외부 공격 감염 데이터 자료 민감 금융사기 신용 서비스 이용권 고객사 협력사 자회사 계열사
-한국 국내 전국 국가 기반 시설 대규모 대량 무더기 대거 전체 일부 약 여건 여명 만명 만건 명분 건 명
-뉴스 기자 사설 칼럼 데스크 만평 오늘 어제 내일 지난 이번엔 이달 지난달 한달 두달 닷새 사흘 이틀
-올라온 올라와 있어 있다 없다 허위 가짜 유도 여러 디지털 플랫폼 기승 이름 전화번호 주소 연락처 이메일
-암호화 평문 상태 항목 내용 경위 원인 경로 책임 통감 사장 대표 회장 장관 위원장 청장""".split()
+확인 우려 대책 보상 보험 사과 대국민 또 이번 결국 잇단 잇따 줄줄 연이 이어 명의 도용 스미싱 피싱 보이스
+경찰 수사 과징금 소송 집단 청문 국회 의원 직원 포함 까지 가능 논란 의혹 협상 판매 거래 매물 건당 현장
+점검 총력 선제 방지 예방 강화 체계 관리 실태 전면 개편 올해 최대 역대 사상 수십 수백 수천 사실 전격 긴급
+비상 불안 확산 파문 파장 후폭풍 여파 하락 급락 주가 증시 대응 신고 통지 안내 주의 당부 의뢰 처분 제재 부과
+검토 추진 마련 가동 시행 지원 제공 무상 무료 차단 방어 조치 발생 정황 주장 의심 추정 등장 게시 공개 확보
+사칭 악성 메일 문자 공격 감염 자료 금융사기 이용권 약 여건 여명 만명 만건 명분 뉴스 기자 사설 칼럼 데스크
+만평 오늘 어제 내일 지난 이달 지난달 한달 두달 닷새 사흘 이틀 암호화 평문 상태 항목 내용 경위 원인 경로
+책임 통감 올라온 올라와 있어 있다 없다 없는 허위 가짜 유도 여러 디지털 플랫폼 기승 이름 전화번호 주소
+연락처 이메일 필요 예약 구멍 주주 일부 여부 파악 판박이 일상 안전 위험 비밀 우회 허점 취약 패치 업데이트
+개발 학생 교사 환자 시민 소비자 가입자 투자자 가맹 소상공인 이용 사용자 임직원 퇴직 협력 납품 거래처
+받아 받았 당했 당해 드러 밝혀 알려 알고 몰라 못 안 곳 모두 전체 대규모 대량 무더기 대거 수법 방식 정부""".split()
+
+# (2) 이 단어 '그 자체'일 때만 기관명이 아님 (조사만 붙은 형태 포함)
+#     → '한국예탁결제원', '국민은행', '기업은행', '금융결제원', '서울대병원'은 기관명으로 인정
+GENERIC_EXACT = set("""한국 국내 전국 국가 국민 금융 신용 기업 공기업 공공 기관 공공기관 은행 대학 학교 병원 서울
+미국 중국 북한 일본 해외 글로벌 세계 산업 업계 산업계 유통 유통업계 제조업 의료기관 금융권 금융계 금융기관
+증권가 카드사 카드업계 당국 금감원 금융당국 금융위 과기정통부 경찰청 서울경찰청 서비스 시스템 서버 데이터
+사이트 홈페이지 앱 계정 페이지 웹 인증 로그인 비밀번호 대표 사장 회장 장관 위원장 청장 내부 외부 민감
+협력사 고객사 자회사 계열사 ai 회사 기관들 기업들""".split())
 
 GENERIC_PREFIX = tuple(GENERIC)
 
@@ -91,12 +103,17 @@ HACK_RE, DMG_RE, EXCL_RE, NOISE_RE = _re(HACK), _re(HACK_DAMAGE), _re(EXCLUDE), 
 ALIAS_RE = _re(ALIASES)
 
 
+# 사건 보도가 아닌 의견·칼럼·책 소개 등 (제목 앞 [ ] 말머리로 판단)
+OPINION_RE = re.compile(r"^\s*[\[【(]\s*(사설|칼럼|기고|시론|오피니언|기자수첩|데스크|만평|이주의 책|신간|책|"
+                        r"간추린|사진|포토|카드뉴스|광고)")
 LEAK_VERB_RE = re.compile(r"유출|털렸|털려|털린|탈취|샜|새나가|새어나")
 COUNT_RE = re.compile(r"\d[\d,.]*\s*(만|천|억)?\s*(여)?\s*(건|명)")
 
 
 def is_leak(title):
     """제목만 보고 개인정보 유출·해킹 기사인지 판단"""
+    if EXCLUDE_OPINION and OPINION_RE.search(title):
+        return False
     strict = STRICT_RE.search(title)
     if EXCL_RE.search(title) and not strict:   # 기술유출·자금유출·기름유출 등
         return False
@@ -150,28 +167,38 @@ def similar(a, b):
     return bool(a and b) and len(a & b) / len(a | b) >= SIMILAR_TITLE
 
 
-def org_tokens(title, top=2):
-    """제목에서 기관·회사 이름으로 보이는 단어를 앞에서부터 top개 추림 (흔한 단어·숫자 제외)
-    → '올리브영 고객정보도 해킹…한전 메뉴판까지'는 올리브영 사건으로 분류"""
+def org_tokens(title, top=None):
+    """제목에서 기관·회사 이름 후보 단어를 순서대로 추림 (흔한 단어·숫자 제외)"""
     out = []
     for w in re.split(r"[^0-9A-Za-z가-힣]+", strip_tags(alias(title))):
         w = w.lower()
-        if len(w) < 2 or w[0].isdigit() or w.startswith(GENERIC_PREFIX) or w in out:
+        if (len(w) < 2 or w[0].isdigit() or w.startswith(GENERIC_PREFIX) or w in out
+                or w in GENERIC_EXACT or _bare(w) in GENERIC_EXACT):
             continue
         out.append(w)
     return out[:top]
 
 
+PARTICLES = ("에서도", "에서", "까지", "마저", "조차", "으로", "도", "서", "은", "는", "이", "가", "의",
+             "에", "와", "과", "를", "을", "로", "엔")
+
+
+def _bare(w):
+    """끝에 붙은 조사 하나 떼기: '예탁결제원도'→'예탁결제원', '현대카드서'→'현대카드' (남는 글자가 2자 이상일 때만)"""
+    for p in PARTICLES:
+        if w.endswith(p) and len(w) - len(p) >= 2:
+            return w[: -len(p)]
+    return w
+
+
 def same_name(x, y):
-    """'한전'↔'한전서', '우체국'↔'우체국도', '저축은행'↔'하나저축은행'을 같은 이름으로 봄"""
-    s, l = (x, y) if len(x) <= len(y) else (y, x)
-    return (len(s) >= 2 and l.startswith(s)) or (len(s) >= 3 and s in l)
-
-
-def orgs_match(item_orgs, group_orgs):
-    """제목의 첫 번째 기관명이 사건의 기관명과 같으면 같은 사건
-    (뒤에 곁들여 언급된 기관은 보지 않음: '올리브영도 해킹…한전 메뉴판까지' → 올리브영 사건)"""
-    return bool(item_orgs) and any(same_name(item_orgs[0], g) for g in group_orgs)
+    """'한전'↔'한전서', '현대카드'↔'현대카드서', '예탁결제원도'↔'한국예탁결제원'을 같은 이름으로 봄"""
+    for a in {x, _bare(x)}:
+        for b in {y, _bare(y)}:
+            s, l = (a, b) if len(a) <= len(b) else (b, a)
+            if (len(s) >= 2 and l.startswith(s)) or (len(s) >= 3 and s in l):
+                return True
+    return False
 
 
 # ── 수집 ──
@@ -263,31 +290,44 @@ def rep_key(it, far_future):
     return (CAT_RANK.get(cat, 4), "news.google.com" in it["link"], it["date"] or far_future)
 
 
-def same_incident(item_orgs, item_bgs, group_orgs, group_bgs):
-    """같은 사건인지 판단
-    - 기관명이 같으면 같은 사건
-    - 둘 다 기관명이 있는데 서로 다르면 다른 사건 (제목 형식이 비슷해도: 'A몰 1만명 유출' ≠ 'B카드 5만명 유출')
-    - 한쪽에 기관명이 없으면 제목 유사도로 판단"""
-    if orgs_match(item_orgs, group_orgs):
-        return True
-    if item_orgs and group_orgs:
-        return False
-    return any(similar(a, b) for a in item_bgs for b in group_bgs)
+def pick_entities(items, known):
+    """기사마다 '사건 이름'을 하나 고름
+    - 이번에 모은 기사 제목들에 **여러 번 나오는 기관명**이 사건 이름 (현대카드, NHN페이코, 예탁결제원 …)
+      → '로그인 없는 페이지서 뚫렸다…현대카드'처럼 앞에 다른 단어가 와도 현대카드로 잡힘
+    - 이미 공유한 사건의 이름(known)은 한 번만 나와도 인정 → 후속 기사도 같은 사건으로 잡힘
+    - 후보가 여럿이면 더 자주 나온 이름, 같으면 제목 앞쪽 이름"""
+    toks = [org_tokens(it["title"]) for it in items]
+    vocab = {t for ts in toks for t in ts}
+    df = {t: sum(1 for ts in toks if any(same_name(t, u) for u in ts)) for t in vocab}
+    for t in vocab:
+        if any(same_name(t, k) for k in known):
+            df[t] = max(df[t], 2)
+    for it, ts in zip(items, toks):
+        cands = [(df[t], -i, t) for i, t in enumerate(ts) if df[t] >= 2]
+        it["ent"], it["df"] = (max(cands)[2], max(cands)[0]) if cands else (None, 0)
 
 
-def cluster(items):
-    """같은 사건끼리 묶음: 제목이 비슷하거나, 기관·회사 이름이 같으면 같은 사건"""
-    groups = []
+def cluster(items, known=()):
+    """같은 사건끼리 묶음: 사건 이름이 같으면 한 묶음, 사건 이름이 없는 기사는 제목이 비슷할 때만 묶음"""
     for it in items:
-        it["bg"], it["orgs"] = bigrams(norm_title(it["title"])), org_tokens(it["title"])
+        it["bg"] = bigrams(norm_title(it["title"]))
+    pick_entities(items, known)
+    groups = []
+    # 많이 나온 사건 이름부터 묶어야 표기가 조금 다른 이름(현대카드서 등)이 큰 묶음으로 들어감
+    for it in sorted(items, key=lambda x: -x["df"]):
         for g in groups:
-            if same_incident(it["orgs"], [it["bg"]], g["orgs"], [o["bg"] for o in g["items"][:15]]):
-                g["items"].append(it)
-                if not g["orgs"]:
-                    g["orgs"] = list(it["orgs"])
+            if it["ent"] and g["key"] and same_name(it["ent"], g["key"]):
                 break
-        else:   # 처음 보는 사건 → 첫 기사의 기관명을 사건 이름으로 고정 (연쇄 병합 방지)
-            groups.append({"items": [it], "orgs": list(it["orgs"])})
+            if not it["ent"] and any(similar(it["bg"], o["bg"]) for o in g["items"][:15]):
+                break
+        else:
+            g = {"key": it["ent"], "items": []}
+            groups.append(g)
+        g["items"].append(it)
+    far = datetime.max.replace(tzinfo=timezone.utc)
+    for g in groups:
+        g["items"].sort(key=lambda x: x["date"] or far)
+        g["orgs"] = [g["key"]] if g["key"] else []
     return groups
 
 
@@ -299,11 +339,15 @@ def new_follow_words(title, inc):
 
 
 def match_incident(g, incidents):
-    """이미 공유한 사건 중 같은 사건이 있으면 반환"""
+    """이미 공유한 사건 중 같은 사건이 있으면 반환 (사건 이름이 같거나, 이름이 없으면 제목이 비슷할 때)"""
     for inc in incidents:
-        if same_incident(g["orgs"], [it["bg"] for it in g["items"][:15]],
-                         inc["orgs"], [bigrams(t) for t in inc["titles"][-20:]]):
-            return inc
+        if g["key"]:
+            if any(same_name(g["key"], o) for o in inc["orgs"]):
+                return inc
+        elif not inc["orgs"]:
+            old = [bigrams(t) for t in inc["titles"][-20:]]
+            if any(similar(it["bg"], b) for it in g["items"][:15] for b in old):
+                return inc
     return None
 
 
@@ -348,10 +392,30 @@ def line(i, g):
 
 
 # ── 상태 ──
+STATE_VERSION = 2
+
+
 def load_state():
     if not os.path.exists(STATE_FILE):
-        return {"last_slot": "", "last_sent_at": "", "urls": {}, "titles": [], "incidents": []}
-    return json.load(open(STATE_FILE, encoding="utf-8"))
+        return {"v": STATE_VERSION, "last_slot": "", "last_sent_at": "", "urls": {}, "titles": [],
+                "incidents": []}
+    state = json.load(open(STATE_FILE, encoding="utf-8"))
+    if state.get("v") != STATE_VERSION:
+        state["incidents"], state["v"] = migrate_incidents(state["incidents"]), STATE_VERSION
+    return state
+
+
+def migrate_incidents(old):
+    """예전 방식(제목 앞쪽 단어)으로 저장된 사건 기록을 새 방식(반복되는 기관명)으로 다시 묶음
+    → 이미 공유한 현대카드·NHN페이코 같은 사건이 '새 사건'으로 다시 나오지 않게"""
+    items = [{"title": inc.get("first", ""), "date": None, "_inc": inc} for inc in old if inc.get("first")]
+    out = []
+    for g in cluster(items):
+        incs = [it["_inc"] for it in g["items"]]
+        titles = [t for inc in incs for t in inc["titles"]]
+        out.append({"orgs": g["orgs"], "ts": max(inc["ts"] for inc in incs),
+                    "titles": titles[-80:], "first": g["items"][0]["title"]})
+    return out
 
 
 def prune(state, now_ts):
@@ -362,9 +426,11 @@ def prune(state, now_ts):
 
 
 def due_slot(now):
-    """지금 공유해야 할 시각(오늘 지난 공유 시각 중 가장 최근). 9시 전이면 None"""
-    past = [h for h in SLOTS if now.hour >= h]
-    return now.replace(hour=past[-1], minute=0, second=0, microsecond=0) if past else None
+    """지금 공유해야 할 시각(오늘 지난 공유 시각 중 가장 최근). 첫 공유 시각 전이면 None"""
+    times = sorted(now.replace(hour=int(h), minute=int(m), second=0, microsecond=0)
+                   for h, m in (x.split(":") for x in SLOTS))
+    past = [t for t in times if t <= now]
+    return past[-1] if past else None
 
 
 def write_summary(lines):
@@ -382,8 +448,11 @@ def main():
     state = load_state()
 
     slot = due_slot(now)
-    slot_key = slot.strftime("%Y-%m-%d %H") if slot else ""
-    if not force and (slot is None or state.get("last_slot") == slot_key):
+    slot_key = slot.strftime("%Y-%m-%d %H:%M") if slot else ""
+    # 예비 실행(한전 루프)은 공유 시각 + LEAK_MIN_DELAY분이 지나야 보냄
+    # → 정시 실행(cron-job.org)이 먼저 보내면 예비 실행은 기록을 보고 건너뜀 (중복 공유 방지)
+    delay = timedelta(minutes=int(os.getenv("LEAK_MIN_DELAY") or 0))
+    if not force and (slot is None or state.get("last_slot") == slot_key or now < slot + delay):
         print(f"공유 시각 아님 (마지막 공유: {state.get('last_slot') or '없음'}) → 종료")
         return
 
@@ -398,11 +467,23 @@ def main():
         write_summary(["**모든 출처 요청 실패** → 이번엔 공유하지 않고 다음 실행 때 다시 시도", ""] +
                       [f"- {n}: {r} {note}" for n, r, _, note in SOURCE_LOG])
         raise SystemExit(1)
+    # 이미 공유한 사건 이름 (후속 기사 판단용)
+    known = [o for inc in state["incidents"] for o in inc["orgs"]]
+
+    def is_target(title):
+        """유출 기사이거나, 이미 공유한 사건 이름 + 해킹·유출 단어가 있는 후속 기사
+        (예: '현대카드 해킹, 금감원 현장검사 착수'는 개인정보 단어가 없어도 후속 기사로 인정)"""
+        if is_leak(title):
+            return True
+        if (EXCLUDE_OPINION and OPINION_RE.search(title)) or not INC_RE.search(title):
+            return False
+        return any(same_name(t, k) for t in org_tokens(title) for k in known)
+
     seen_urls, seen_titles = state["urls"], {t for t, _ in state["titles"]}
     items, batch_urls, batch_titles = [], set(), set()
     leak_n = 0
     for it in raw:
-        if not it["link"] or not is_leak(it["title"]):
+        if not it["link"] or not is_target(it["title"]):
             continue
         leak_n += 1
         if it["date"] and it["date"] < since - timedelta(minutes=10):
@@ -418,7 +499,7 @@ def main():
 
     # 4) 같은 사건 묶기 → 5) 이미 공유한 사건인지 확인
     new_groups, follow_groups, hidden = [], [], 0
-    for g in cluster(items):
+    for g in cluster(items, known):
         g["rep"] = min(g["items"], key=lambda x: rep_key(x, far))
         inc = match_incident(g, state["incidents"])
         if inc is None:
