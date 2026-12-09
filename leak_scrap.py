@@ -66,7 +66,8 @@ FOLLOW_WORDS = """조사 착수 수사 경찰 검찰 고발 고소 압수수색 
 # ── 같은 사건 판단용 ──
 # 같은 기관을 다르게 부르는 이름 → 하나로 통일 (필요하면 추가)
 ALIASES = {"한국전력공사": "한전", "한국전력": "한전", "KEPCO": "한전", "켑코": "한전",
-           "개인정보보호위원회": "개보위", "개인정보위": "개보위", "우정사업본부": "우체국"}
+           "개인정보보호위원회": "개보위", "개인정보위": "개보위", "우정사업본부": "우체국",
+           "예탁원": "예탁결제원", "KSD": "예탁결제원"}
 # 기관명이 아닌 흔한 단어 (이 단어로 시작하는 토큰은 기관명으로 보지 않음)
 # (1) 이 글자로 '시작'하는 단어는 기관명이 아님 (개인정보도, 고객정보, 털렸다, 뚫렸다, 2차피해 …)
 GENERIC = """개인 정보 고객 회원 이용자 주민 계좌 카드 번호 유출 해킹 해커 털 뚫 샜 새나 새어 탈취 노출
@@ -80,16 +81,19 @@ GENERIC = """개인 정보 고객 회원 이용자 주민 계좌 카드 번호 �
 만평 오늘 어제 내일 지난 이달 지난달 한달 두달 닷새 사흘 이틀 암호화 평문 상태 항목 내용 경위 원인 경로
 책임 통감 올라온 올라와 있어 있다 없다 없는 허위 가짜 유도 여러 디지털 플랫폼 기승 이름 전화번호 주소
 연락처 이메일 필요 예약 구멍 주주 일부 여부 파악 판박이 일상 안전 위험 비밀 우회 허점 취약 패치 업데이트
+토큰 구제 주문 결제 추가 하루 덮친 탈퇴 위협 복구 노린 연쇄 초비상 매출 악재 대목 연말 급증 도미노
+검사 공포 넘어 논의 동네 막아 진료 휴진 도구 기말 성적 대상 부각 리스크 징벌 전방위 대한민국
+과부하 고삐 영업망 날벼락 빠져 당했 당하 이어 잇달 줄이 커진 커지 뒤집 예고 조준 빨간불 돌발 몰랐 늦장 늑장
 개발 학생 교사 환자 시민 소비자 가입자 투자자 가맹 소상공인 이용 사용자 임직원 퇴직 협력 납품 거래처
 받아 받았 당했 당해 드러 밝혀 알려 알고 몰라 못 안 곳 모두 전체 대규모 대량 무더기 대거 수법 방식 정부""".split()
 
 # (2) 이 단어 '그 자체'일 때만 기관명이 아님 (조사만 붙은 형태 포함)
 #     → '한국예탁결제원', '국민은행', '기업은행', '금융결제원', '서울대병원'은 기관명으로 인정
 GENERIC_EXACT = set("""한국 국내 전국 국가 국민 금융 신용 기업 공기업 공공 기관 공공기관 은행 대학 학교 병원 서울
-미국 중국 북한 일본 해외 글로벌 세계 산업 업계 산업계 유통 유통업계 제조업 의료기관 금융권 금융계 금융기관
+미국 중국 북한 일본 대만 호주 영국 독일 프랑스 인도 캐나다 베트남 해외 글로벌 세계 산업 업계 산업계 유통 유통업계 제조업 의료기관 금융권 금융계 금융기관
 증권가 카드사 카드업계 당국 금감원 금융당국 금융위 과기정통부 경찰청 서울경찰청 서비스 시스템 서버 데이터
 사이트 홈페이지 앱 계정 페이지 웹 인증 로그인 비밀번호 대표 사장 회장 장관 위원장 청장 내부 외부 민감
-협력사 고객사 자회사 계열사 ai 회사 기관들 기업들""".split())
+협력사 고객사 자회사 계열사 ai 회사 기관들 기업들 증권 증권사 보험 보험사 카드 저축은행 페이 대기업 중소기업 투자회사 클라우드 플랫폼 쇼핑몰""".split())
 
 GENERIC_PREFIX = tuple(GENERIC)
 
@@ -167,10 +171,15 @@ def similar(a, b):
     return bool(a and b) and len(a & b) / len(a | b) >= SIMILAR_TITLE
 
 
+def strip_heads(title):
+    """[단독]·[속보] 같은 말머리만 지움 (괄호 안 내용은 남김: '숲(SOOP)'의 SOOP이 회사명)"""
+    return re.sub(r"\[.*?\]|【.*?】|<.*?>", " ", title)
+
+
 def org_tokens(title, top=None):
     """제목에서 기관·회사 이름 후보 단어를 순서대로 추림 (흔한 단어·숫자 제외)"""
     out = []
-    for w in re.split(r"[^0-9A-Za-z가-힣]+", strip_tags(alias(title))):
+    for w in re.split(r"[^0-9A-Za-z가-힣]+", strip_heads(alias(title))):
         w = w.lower()
         if (len(w) < 2 or w[0].isdigit() or w.startswith(GENERIC_PREFIX) or w in out
                 or w in GENERIC_EXACT or _bare(w) in GENERIC_EXACT):
@@ -295,16 +304,18 @@ def pick_entities(items, known):
     - 이번에 모은 기사 제목들에 **여러 번 나오는 기관명**이 사건 이름 (현대카드, NHN페이코, 예탁결제원 …)
       → '로그인 없는 페이지서 뚫렸다…현대카드'처럼 앞에 다른 단어가 와도 현대카드로 잡힘
     - 이미 공유한 사건의 이름(known)은 한 번만 나와도 인정 → 후속 기사도 같은 사건으로 잡힘
-    - 후보가 여럿이면 더 자주 나온 이름, 같으면 제목 앞쪽 이름"""
+    - 후보가 여럿이면: 이미 공유한 사건 이름 → 더 자주 나온 이름 → 제목 앞쪽 이름 순"""
     toks = [org_tokens(it["title"]) for it in items]
     vocab = {t for ts in toks for t in ts}
     df = {t: sum(1 for ts in toks if any(same_name(t, u) for u in ts)) for t in vocab}
+    is_known = {t: any(same_name(t, k) for k in known) for t in vocab}
     for t in vocab:
-        if any(same_name(t, k) for k in known):
+        if is_known[t]:
             df[t] = max(df[t], 2)
     for it, ts in zip(items, toks):
-        cands = [(df[t], -i, t) for i, t in enumerate(ts) if df[t] >= 2]
-        it["ent"], it["df"] = (max(cands)[2], max(cands)[0]) if cands else (None, 0)
+        cands = [(is_known[t], df[t], -i, t) for i, t in enumerate(ts) if df[t] >= 2]
+        best = max(cands) if cands else None
+        it["ent"], it["df"] = (best[3], best[1]) if best else (None, 0)
 
 
 def cluster(items, known=()):
@@ -338,13 +349,28 @@ def new_follow_words(title, inc):
     return [f for f in hits if not any(f.lower() in o for o in inc["titles"])]
 
 
+def name_in_titles(name, titles):
+    """사건 이름이 저장된 제목(공백 없는 형태) 안에 들어 있는지 ('soop' in '단독soop해킹당했다…')"""
+    n = _bare(name)
+    return len(n) >= 2 and any(n in t for t in titles)
+
+
 def match_incident(g, incidents):
-    """이미 공유한 사건 중 같은 사건이 있으면 반환 (사건 이름이 같거나, 이름이 없으면 제목이 비슷할 때)"""
-    for inc in incidents:
-        if g["key"]:
+    """이미 공유한 사건 중 같은 사건이 있으면 반환
+    - 사건 이름이 같으면 같은 사건
+    - 저장된 사건에 이름이 없으면(그때 기사가 1건뿐이라 이름을 못 정한 경우) 그 사건 제목 안에 지금 사건 이름이
+      들어 있는지 확인 (13시 '[단독] SOOP 해킹당했다' 1건 → 17시 SOOP 기사 30건이 후속으로 묶이게)
+    - 지금 사건에 이름이 없으면 제목 유사도로 판단"""
+    if g["key"]:
+        for inc in incidents:
             if any(same_name(g["key"], o) for o in inc["orgs"]):
                 return inc
-        elif not inc["orgs"]:
+        for inc in incidents:
+            if not inc["orgs"] and name_in_titles(g["key"], inc["titles"]):
+                return inc
+        return None
+    for inc in incidents:
+        if not inc["orgs"]:
             old = [bigrams(t) for t in inc["titles"][-20:]]
             if any(similar(it["bg"], b) for it in g["items"][:15] for b in old):
                 return inc
@@ -392,7 +418,7 @@ def line(i, g):
 
 
 # ── 상태 ──
-STATE_VERSION = 2
+STATE_VERSION = 3
 
 
 def load_state():
@@ -400,9 +426,26 @@ def load_state():
         return {"v": STATE_VERSION, "last_slot": "", "last_sent_at": "", "urls": {}, "titles": [],
                 "incidents": []}
     state = json.load(open(STATE_FILE, encoding="utf-8"))
-    if state.get("v") != STATE_VERSION:
-        state["incidents"], state["v"] = migrate_incidents(state["incidents"]), STATE_VERSION
+    if state.get("v") is None:          # 맨 처음 방식(제목 앞쪽 단어) → 다시 묶기
+        state["incidents"] = migrate_incidents(state["incidents"])
+    elif state["v"] < STATE_VERSION:    # 사건 이름 중 지금 기준으로 일반 단어인 것만 지움
+        for inc in state["incidents"]:  # (예: '위협', '토큰' 삭제 / 'nhn페이코', '현대카드' 유지)
+            inc["orgs"] = [o for o in inc["orgs"] if org_tokens(o) == [o]]
+        merge_nameless(state["incidents"])
+    state["v"] = STATE_VERSION
     return state
+
+
+def merge_nameless(incidents):
+    """이름 없는 사건 중 제목에 다른 사건 이름이 들어 있는 것은 그 사건에 합침"""
+    named = [i for i in incidents if i["orgs"]]
+    for inc in [i for i in incidents if not i["orgs"]]:
+        for n in named:
+            if any(name_in_titles(o, inc["titles"]) for o in n["orgs"]):
+                n["titles"] = (inc["titles"] + n["titles"])[-80:]
+                n["ts"] = max(n["ts"], inc["ts"])
+                incidents.remove(inc)
+                break
 
 
 def migrate_incidents(old):
@@ -498,7 +541,7 @@ def main():
     items.sort(key=lambda x: x["date"] or far)
 
     # 4) 같은 사건 묶기 → 5) 이미 공유한 사건인지 확인
-    new_groups, follow_groups, hidden = [], [], 0
+    new_groups, follow_groups, hidden, hidden_groups = [], [], 0, []
     for g in cluster(items, known):
         g["rep"] = min(g["items"], key=lambda x: rep_key(x, far))
         inc = match_incident(g, state["incidents"])
@@ -513,6 +556,7 @@ def main():
             follow_groups.append(g)
         else:
             hidden += 1
+            hidden_groups.append(g)
 
     new_groups.sort(key=lambda g: -len(g["items"]))      # 많이 보도된 사건 먼저
     follow_groups.sort(key=lambda g: -len(g["items"]))
@@ -550,7 +594,9 @@ def main():
             state["incidents"].append({"orgs": g["orgs"], "ts": ts,
                                        "titles": [norm_title(x["title"]) for x in g["items"][:30]],
                                        "first": g["rep"]["title"]})
-        for g in follow_groups:
+        for g in follow_groups + hidden_groups:
+            if g["key"] and not g["inc"]["orgs"]:
+                g["inc"]["orgs"] = [g["key"]]
             g["inc"]["ts"] = ts
             g["inc"]["titles"] = (g["inc"]["titles"] +
                                   [norm_title(x["title"]) for x in g["items"][:30]])[-80:]
