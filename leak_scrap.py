@@ -28,7 +28,7 @@ from kepco_alert import (DIRECT_FEEDS, KST, OUTLETS, clean, host_name, http_get,
 STATE_FILE = "leak_seen.json"
 
 # ── 자주 바꾸는 설정 ──
-SLOTS = ["08:30", "14:00", "18:00"]  # 공유 시각 (KST, "시:분")
+SLOTS = ["08:30", "13:00", "17:00"]  # 공유 시각 (KST, "시:분")
 KEEP_DAYS = 7                        # 공유한 기사·사건을 기억하는 기간
 FIRST_LOOKBACK = timedelta(hours=12)  # 첫 실행 때 거슬러 올라갈 시간
 MAX_LOOKBACK = timedelta(hours=24)   # 아무리 오래 쉬었어도 이 이상은 안 거슬러 올라감
