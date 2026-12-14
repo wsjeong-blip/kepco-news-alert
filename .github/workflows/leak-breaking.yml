@@ -1,0 +1,49 @@
+name: Leak breaking alert
+
+# 개인정보 유출 속보 알림 (24시간)
+# - cron-job.org가 5분마다 GitHub API로 이 워크플로를 실행 (GitHub 자체 예약 실행은 쓰지 않음)
+# - 단독·속보 등 유출 기사가 있으면 사건마다 처음 1번만 텔레그램으로 즉시 보냄
+# - Actions → Run workflow로 직접 실행해도 같은 동작 (이미 보낸 사건은 다시 안 보냄)
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: leak-breaking
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Check breaking leak news
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_LEAK_BOT_TOKEN }}   # 유출 기사 방과 같은 봇 (pipc_alert_bot)
+          TELEGRAM_LEAK_CHAT_ID: ${{ secrets.TELEGRAM_LEAK_CHAT_ID }}
+          NAVER_CLIENT_ID: ${{ secrets.NAVER_CLIENT_ID }}
+          NAVER_CLIENT_SECRET: ${{ secrets.NAVER_CLIENT_SECRET }}
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+
+          # 대기 중에 다른 실행이 기록을 올렸을 수 있으니 최신 기록으로 맞춤 (중복 알림 방지)
+          git pull -q --rebase || true
+
+          python leak_breaking.py
+
+          # 속보를 보낸 경우에만 breaking_seen.json이 바뀜
+          git add breaking_seen.json 2>/dev/null || true
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -q -m "update breaking_seen"
+          for i in 1 2 3 4 5; do
+            git pull -q --rebase -X theirs && git push -q && exit 0
+            echo "저장 재시도 $i"; sleep $((i * 3))
+          done
+          echo "breaking_seen.json 저장 실패"; exit 1
