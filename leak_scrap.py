@@ -1,5 +1,5 @@
 """개인정보 유출 기사 모음 → 텔레그램 (하루 5번 정리해서 공유)
-- 공유 시각: 08:30·14:00·18:00 (KST). 직전 공유 이후 새로 나온 유출 기사만 대상
+- 공유 시각: 08:00·17:00 (KST). 직전 공유 이후 새로 나온 유출 기사만 대상
 - 정시 실행: cron-job.org가 공유 시각에 leak-scrap.yml을 실행 (GitHub 자체 예약 실행은 쓰지 않음)
 - 같은 사건(언론사만 다르고 내용이 같은 기사)은 대표 1건 + "외 N건"으로 묶음
 - 이미 공유한 사건의 기사는 숨기고, 새 내용이 있으면 "🔁 후속 보도"로 1줄만 표시
@@ -28,8 +28,11 @@ from kepco_alert import (DIRECT_FEEDS, KST, OUTLETS, clean, host_name, http_get,
 STATE_FILE = "leak_seen.json"
 
 # ── 자주 바꾸는 설정 ──
-SLOTS = ["08:30", "13:00", "17:00"]  # 공유 시각 (KST, "시:분")
-KEEP_DAYS = 7                        # 공유한 기사·사건을 기억하는 기간
+SLOTS = ["08:00", "17:00"]  # 공유 시각 (KST, "시:분")
+KEEP_DAYS = 7                        # 공유한 사건을 기억하는 기간 (후속 보도 판단용)
+KEEP_TITLE_DAYS = 90                 # 공유한 기사 제목을 기억하는 기간 (오래된 기사가 다시 올라와도 거름)
+KEEP_URL_DAYS = 30                   # 공유한 기사 주소를 기억하는 기간
+MAX_URL_AGE_DAYS = 3                 # 기사 주소에 들어 있는 날짜가 이보다 오래되면 제외 (예: /2026/10/24/)
 FIRST_LOOKBACK = timedelta(hours=12)  # 첫 실행 때 거슬러 올라갈 시간
 MAX_LOOKBACK = timedelta(hours=24)   # 아무리 오래 쉬었어도 이 이상은 안 거슬러 올라감
 SIMILAR_TITLE = 0.5                  # 제목 글자쌍 유사도 (0~1, 높을수록 엄격)
@@ -110,6 +113,48 @@ ALIAS_RE = _re(ALIASES)
 # 사건 보도가 아닌 의견·칼럼·책 소개 등 (제목 앞 [ ] 말머리로 판단)
 OPINION_RE = re.compile(r"^\s*[\[【(]\s*(사설|칼럼|기고|시론|오피니언|기자수첩|데스크|만평|이주의 책|신간|책|"
                         r"간추린|사진|포토|카드뉴스|광고)")
+# 커뮤니티·블로그 글 (구글 뉴스가 뉴스처럼 섞어 보내는 경우)
+# 제목이 사진·영상 파일 이름으로 끝나는 글 (예: '신개념 개인정보유출.jpg')
+COMMUNITY_TITLE_RE = re.compile(r"\.(jpg|jpeg|gif|png|webp|mp4|avi)\s*$", re.IGNORECASE)
+COMMUNITY_DOMAINS = (
+    "ruliweb.com", "dcinside.com", "theqoo.net", "fmkorea.com", "clien.net", "ppomppu.co.kr",
+    "bobaedream.co.kr", "mlbpark.donga.com", "instiz.net", "82cook.com", "todayhumor.co.kr",
+    "humoruniv.com", "inven.co.kr/board", "pann.nate.com", "damoang.net", "supple.kr", "etoland.co.kr",
+    "slrclub.com", "ygosu.com", "dogdrip.net", "natepann.com", "arca.live", "quasarzone.com",
+    "cafe.naver.com", "cafe.daum.net", "blog.naver.com", "tistory.com", "brunch.co.kr", "velog.io",
+    "reddit.com", "x.com", "twitter.com", "facebook.com", "instagram.com", "youtube.com",
+    "linkedin.com", "medium.com")
+COMMUNITY_NAMES = ("루리웹", "디시인사이드", "더쿠", "에펨코리아", "클리앙", "뽐뿌", "보배드림", "엠엘비파크",
+                   "인스티즈", "82쿡", "오늘의유머", "웃긴대학", "네이트판", "다모앙", "인벤 커뮤니티",
+                   "아카라이브", "퀘이사존", "네이버 블로그", "네이버 카페", "다음 카페", "티스토리", "브런치")
+
+
+def is_community(it):
+    """커뮤니티 글이면 True: 제목이 .jpg/.gif 등 파일 이름으로 끝나거나, 커뮤니티·블로그 주소/이름"""
+    if COMMUNITY_TITLE_RE.search(it["title"]):
+        return True
+    where = " ".join([it.get("link", ""), it.get("srcurl", "")]).lower()
+    if any(d in where for d in COMMUNITY_DOMAINS):
+        return True
+    return any(n in (it.get("src") or "") for n in COMMUNITY_NAMES)
+
+
+# 기사 주소 속 날짜: /2026/10/24/, 2026-10-24, 20261024 …
+URL_DATE_RE = re.compile(r"(?<!\d)(20\d{2})([/\-_.]?)(0[1-9]|1[0-2])\2(0[1-9]|[12]\d|3[01])")
+
+
+def url_date(url):
+    """기사 주소에 들어 있는 날짜 (없거나 이상하면 None). 구글 뉴스 주소는 원문이 감춰져 있어 확인 불가"""
+    if not url or "news.google.com" in url:
+        return None
+    for y, _, m, d in URL_DATE_RE.findall(url):
+        try:
+            return datetime(int(y), int(m), int(d), tzinfo=KST)
+        except ValueError:
+            continue
+    return None
+
+
 LEAK_VERB_RE = re.compile(r"유출|털렸|털려|털린|탈취|샜|새나가|새어나")
 COUNT_RE = re.compile(r"\d[\d,.]*\s*(만|천|억)?\s*(여)?\s*(건|명)")
 
@@ -219,9 +264,9 @@ def log_source(name, ok, n=0, note=""):
     print(f"{name}: {'성공' if ok else '실패'} {n}건 {note}", flush=True)
 
 
-def item(title, link, dom, date, via, src_name=None):
+def item(title, link, dom, date, via, src_name=None, srcurl=""):
     return {"title": title, "link": link, "url": norm_url(link), "outlet": dom, "date": date,
-            "via": via, "src": src_name or OUTLETS.get(dom, ("기타 언론",))[0]}
+            "via": via, "src": src_name or OUTLETS.get(dom, ("기타 언론",))[0], "srcurl": srcurl}
 
 
 def fetch_direct():
@@ -276,13 +321,14 @@ def fetch_google():
             raw = list(ET.fromstring(http_get(url)).iter("item"))
             for it in raw:
                 src = it.find("source")
-                dom = outlet_of(src.get("url") if src is not None else "") or "_other"
+                srcurl = (src.get("url") or "") if src is not None else ""
+                dom = outlet_of(srcurl) or "_other"
                 title = clean(it.findtext("title"))
                 sname = clean(src.text) if src is not None else ""
                 if sname and title.endswith(" - " + sname):
                     title = title[: -len(sname) - 3]
                 items.append(item(title, (it.findtext("link") or "").strip(), dom,
-                                  parse_date(it.findtext("pubDate")), "구글", sname or None))
+                                  parse_date(it.findtext("pubDate")), "구글", sname or None, srcurl))
             log_source(name, True, len(raw))
         except Exception as e:
             log_source(name, False, 0, str(e)[:120])
@@ -462,10 +508,10 @@ def migrate_incidents(old):
 
 
 def prune(state, now_ts):
-    cut = now_ts - KEEP_DAYS * 86400
-    state["urls"] = {u: t for u, t in state["urls"].items() if t > cut}
-    state["titles"] = [x for x in state["titles"] if x[1] > cut][-3000:]
-    state["incidents"] = [x for x in state["incidents"] if x["ts"] > cut][-300:]
+    day = 86400
+    state["urls"] = {u: t for u, t in state["urls"].items() if t > now_ts - KEEP_URL_DAYS * day}
+    state["titles"] = [x for x in state["titles"] if x[1] > now_ts - KEEP_TITLE_DAYS * day][-20000:]
+    state["incidents"] = [x for x in state["incidents"] if x["ts"] > now_ts - KEEP_DAYS * day][-300:]
 
 
 def due_slot(now):
@@ -525,11 +571,22 @@ def main():
     seen_urls, seen_titles = state["urls"], {t for t, _ in state["titles"]}
     items, batch_urls, batch_titles = [], set(), set()
     leak_n = 0
+    dropped = {"커뮤니티 글": [], "발행일 없음": [], "주소 날짜 오래됨": []}
     for it in raw:
         if not it["link"] or not is_target(it["title"]):
             continue
         leak_n += 1
-        if it["date"] and it["date"] < since - timedelta(minutes=10):
+        if is_community(it):                       # ….jpg 제목, 커뮤니티·블로그 글
+            dropped["커뮤니티 글"].append(it)
+            continue
+        if not it["date"]:                         # 발행일을 알 수 없는 기사
+            dropped["발행일 없음"].append(it)
+            continue
+        if it["date"] < since - timedelta(minutes=10):
+            continue
+        ud = url_date(it["link"])                  # 주소 속 날짜로 한 번 더 확인 (/2026/10/24/ 등)
+        if ud and ud < datetime.now(KST) - timedelta(days=MAX_URL_AGE_DAYS):
+            dropped["주소 날짜 오래됨"].append(it)
             continue
         nt = norm_title(it["title"])
         if it["url"] in seen_urls or nt in seen_titles or it["url"] in batch_urls or nt in batch_titles:
@@ -617,6 +674,11 @@ def main():
     lines += ["", "## 후속 보도", ""]
     lines += [f"- {g['rep']['title']} ({g['rep']['src']}, 외 {len(g['items']) - 1}건)"
               for g in follow_groups] or ["없음"]
+    # 걸러낸 기사 (잘못 걸러진 게 없는지 확인용)
+    lines += ["", "## 걸러낸 기사", ""]
+    for why, lst in dropped.items():
+        lines += [f"- **{why}** {len(lst)}건"]
+        lines += [f"  - {x['title']} ({x['src']}, {x['link'][:80]})" for x in lst[:15]]
     write_summary(lines)
     if err:
         raise SystemExit(f"텔레그램 전송 실패: {err}")
