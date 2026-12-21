@@ -70,7 +70,10 @@ FOLLOW_WORDS = """조사 착수 수사 경찰 검찰 고발 고소 압수수색 
 # 같은 기관을 다르게 부르는 이름 → 하나로 통일 (필요하면 추가)
 ALIASES = {"한국전력공사": "한전", "한국전력": "한전", "KEPCO": "한전", "켑코": "한전",
            "개인정보보호위원회": "개보위", "개인정보위": "개보위", "우정사업본부": "우체국",
-           "예탁원": "예탁결제원", "KSD": "예탁결제원"}
+           "예탁원": "예탁결제원", "KSD": "예탁결제원",
+           "한국수력원자력": "한수원", "한국산업인력공단": "산업인력공단", "한국인터넷진흥원": "KISA",
+           "인터넷진흥원": "KISA", "국민건강보험공단": "건보공단", "건강보험공단": "건보공단",
+           "한국토지주택공사": "LH", "국민연금공단": "국민연금"}
 # 기관명이 아닌 흔한 단어 (이 단어로 시작하는 토큰은 기관명으로 보지 않음)
 # (1) 이 글자로 '시작'하는 단어는 기관명이 아님 (개인정보도, 고객정보, 털렸다, 뚫렸다, 2차피해 …)
 GENERIC = """개인 정보 고객 회원 이용자 주민 계좌 카드 번호 유출 해킹 해커 털 뚫 샜 새나 새어 탈취 노출
@@ -85,6 +88,7 @@ GENERIC = """개인 정보 고객 회원 이용자 주민 계좌 카드 번호 �
 책임 통감 올라온 올라와 있어 있다 없다 없는 허위 가짜 유도 여러 디지털 플랫폼 기승 이름 전화번호 주소
 연락처 이메일 필요 예약 구멍 주주 일부 여부 파악 판박이 일상 안전 위험 비밀 우회 허점 취약 패치 업데이트
 토큰 구제 주문 결제 추가 하루 덮친 탈퇴 위협 복구 노린 연쇄 초비상 매출 악재 대목 연말 급증 도미노
+운영사 수탁사 위탁사 법정 보름 폭증 협의체 사각지대 타임라인 무색 생년월일 제어망 조달망 비상대응 대응본부
 검사 공포 넘어 논의 동네 막아 진료 휴진 도구 기말 성적 대상 부각 리스크 징벌 전방위 대한민국
 과부하 고삐 영업망 날벼락 빠져 당했 당하 이어 잇달 줄이 커진 커지 뒤집 예고 조준 빨간불 돌발 몰랐 늦장 늑장
 개발 학생 교사 환자 시민 소비자 가입자 투자자 가맹 소상공인 이용 사용자 임직원 퇴직 협력 납품 거래처
@@ -345,23 +349,127 @@ def rep_key(it, far_future):
     return (CAT_RANK.get(cat, 4), "news.google.com" in it["link"], it["date"] or far_future)
 
 
+# 두 이름이 함께 나온 제목 수가, 덜 나온 쪽 이름이 나온 제목 수의 이 비율 이상이면 같은 사건으로 합침
+# (예: 'NCS'가 나온 제목 대부분에 '산업인력공단'도 있음 → 같은 사건 / '현대카드·NHN페이코' 비교 기사 몇 건은 합치지 않음)
+COOCCUR_RATIO = 0.5
+COOCCUR_MIN = 2
+
+
 def pick_entities(items, known):
     """기사마다 '사건 이름'을 하나 고름
     - 이번에 모은 기사 제목들에 **여러 번 나오는 기관명**이 사건 이름 (현대카드, NHN페이코, 예탁결제원 …)
       → '로그인 없는 페이지서 뚫렸다…현대카드'처럼 앞에 다른 단어가 와도 현대카드로 잡힘
     - 이미 공유한 사건의 이름(known)은 한 번만 나와도 인정 → 후속 기사도 같은 사건으로 잡힘
-    - 후보가 여럿이면: 이미 공유한 사건 이름 → 더 자주 나온 이름 → 제목 앞쪽 이름 순"""
+    - 후보가 여럿이면: 이미 공유한 사건 이름 → 더 자주 나온 이름 → 제목 앞쪽 이름 순
+    - **같은 제목에 자주 함께 나오는 이름은 하나로 합침**: 산업인력공단 · NCS · 직무능력은행 → 산업인력공단,
+      한수원 · 원전 → 한수원 (합친 이름들은 it["names"]에 남겨 둠)"""
     toks = [org_tokens(it["title"]) for it in items]
     vocab = {t for ts in toks for t in ts}
-    df = {t: sum(1 for ts in toks if any(same_name(t, u) for u in ts)) for t in vocab}
+    has = {t: {i for i, ts in enumerate(toks) if any(same_name(t, u) for u in ts)} for t in vocab}
+    df = {t: len(has[t]) for t in vocab}
     is_known = {t: any(same_name(t, k) for k in known) for t in vocab}
     for t in vocab:
         if is_known[t]:
             df[t] = max(df[t], 2)
+
+    # 이름 묶기 (union-find): 표기만 다른 이름 + 함께 자주 나오는 이름
+    ents = sorted((t for t in vocab if df[t] >= 2), key=lambda t: (-is_known[t], -df[t], t))
+    parent = {t: t for t in ents}
+
+    def root(t):
+        while parent[t] != t:
+            parent[t] = parent[parent[t]]
+            t = parent[t]
+        return t
+
+    def union(a, b):
+        ra, rb = root(a), root(b)
+        if ra != rb:   # 이미 공유한 이름 → 더 많이 나온 이름이 대표가 되도록
+            keep, drop = sorted([ra, rb], key=lambda t: (-is_known[t], -df[t], t))
+            parent[drop] = keep
+
+    for i, a in enumerate(ents):
+        for b in ents[i + 1:]:
+            if same_name(a, b):
+                union(a, b)
+                continue
+            co = len(has[a] & has[b])
+            if co >= COOCCUR_MIN and co / min(len(has[a]), len(has[b])) >= COOCCUR_RATIO:
+                union(a, b)
+    members = {}
+    for t in ents:
+        members.setdefault(root(t), []).append(t)
+
     for it, ts in zip(items, toks):
         cands = [(is_known[t], df[t], -i, t) for i, t in enumerate(ts) if df[t] >= 2]
         best = max(cands) if cands else None
-        it["ent"], it["df"] = (best[3], best[1]) if best else (None, 0)
+        if best:
+            r = root(best[3])
+            it["ent"], it["df"] = r, df[r]
+            it["names"] = sorted(members[r], key=lambda t: -df[t])[:5]
+        else:
+            it["ent"], it["df"], it["names"] = None, 0, []
+
+
+COUNT_PART_RE = re.compile(r"((?:\d[\d,.]*\s*억\s*)?(?:\d[\d,.]*\s*만\s*)?(?:\d[\d,.]*\s*천\s*)?(?:\d[\d,.]*)?)\s*여?\s*(?:명|건)")
+
+
+def victim_counts(title):
+    """제목 속 피해 규모 숫자: '8만839명'→80839, '1만7천 명'→17000, '1.7만명'→17000, '152만여건'→1520000"""
+    out = []
+    for m in COUNT_PART_RE.finditer(title):
+        txt = m.group(1).replace(",", "").replace(" ", "")
+        if not txt or not any(c.isdigit() for c in txt):
+            continue
+        total, rest = 0.0, txt
+        try:
+            for unit, mul in (("억", 10 ** 8), ("만", 10 ** 4), ("천", 10 ** 3)):
+                if unit in rest:
+                    head, rest = rest.split(unit, 1)
+                    total += float(head or 1) * mul
+            if rest:
+                total += float(rest)
+        except ValueError:
+            continue
+        if total >= 100:          # '3명', '2건' 같은 작은 숫자는 사건 구분에 쓰지 않음
+            out.append(round(total))
+    return out
+
+
+def main_count(items):
+    """묶음에서 가장 많이 나온 피해 숫자 (비슷한 숫자는 같은 것으로 셈: 8만839 ≈ 8만)"""
+    nums = [n for it in items for n in victim_counts(it["title"])]
+    if not nums:
+        return None
+    return max(nums, key=lambda a: sum(1 for b in nums if abs(a - b) <= 0.05 * max(a, b)))
+
+
+def same_count(a, b):
+    return a is not None and b is not None and abs(a - b) <= 0.05 * max(a, b)
+
+
+def find_related(groups):
+    """합치지는 않고 '관련'으로만 이어 둠: 두 이름이 함께 나온 제목이 있고, 대표 피해 숫자가 거의 같을 때
+    (예: '산업인력공단' 8만839명 ← 'NCS·직무능력은행' 8만여명). 메시지에서 큰 사건 바로 아래 '↳ 관련'으로 표시.
+    숫자만으로 합치면 별개 사건이 숨겨질 수 있어서, 사건은 따로 두고 나란히 보여주기만 함"""
+    named = sorted([g for g in groups if g["key"]], key=lambda g: -len(g["items"]))
+    for i, small in enumerate(named):
+        small.setdefault("related", [])
+        cs = main_count(small["items"])
+        if cs is None:
+            continue
+        for big in named[:i]:                     # 더 큰 묶음 중 조건 맞는 첫 번째에 붙임
+            if big.get("related_to") or not same_count(main_count(big["items"]), cs):
+                continue
+            nb, ns = big["orgs"] or [big["key"]], small["orgs"] or [small["key"]]
+            both = any(any(same_name(t, n) for t in org_tokens(it["title"]) for n in nb)
+                       and any(same_name(t, n) for t in org_tokens(it["title"]) for n in ns)
+                       for it in big["items"] + small["items"])
+            if both:
+                small["related_to"] = big
+                big.setdefault("related", []).append(small)
+                break
+    return groups
 
 
 def cluster(items, known=()):
@@ -384,8 +492,11 @@ def cluster(items, known=()):
     far = datetime.max.replace(tzinfo=timezone.utc)
     for g in groups:
         g["items"].sort(key=lambda x: x["date"] or far)
-        g["orgs"] = [g["key"]] if g["key"] else []
-    return groups
+        names = [g["key"]] if g["key"] else []
+        for it in g["items"]:
+            names += [n for n in it.get("names", []) if n not in names]
+        g["orgs"] = names[:5]
+    return find_related(groups)
 
 
 def new_follow_words(title, inc):
@@ -408,8 +519,12 @@ def match_incident(g, incidents):
       들어 있는지 확인 (13시 '[단독] SOOP 해킹당했다' 1건 → 17시 SOOP 기사 30건이 후속으로 묶이게)
     - 지금 사건에 이름이 없으면 제목 유사도로 판단"""
     if g["key"]:
+        names = g.get("orgs") or [g["key"]]
         for inc in incidents:
             if any(same_name(g["key"], o) for o in inc["orgs"]):
+                return inc
+        for inc in incidents:   # 합쳐진 다른 이름으로도 확인 (예: 이번엔 'NCS'가 대표, 예전엔 '산업인력공단')
+            if any(same_name(n, o) for n in names[1:] for o in inc["orgs"]):
                 return inc
         for inc in incidents:
             if not inc["orgs"] and name_in_titles(g["key"], inc["titles"]):
@@ -461,6 +576,24 @@ def line(i, g):
     more = f", 외 {extra}건" if extra else ""
     return (f"{i}. <b>{html.escape(rep['title'])}</b> ({html.escape(rep['src'])}{more})\n"
             f"{html.escape(rep['link'])}")
+
+
+def related_line(g):
+    rep, extra = g["rep"], len(g["items"]) - 1
+    more = f", 외 {extra}건" if extra else ""
+    return (f"   ↳ 관련: {html.escape(rep['title'])} ({html.escape(rep['src'])}{more})\n"
+            f"   {html.escape(rep['link'])}")
+
+
+def render(groups):
+    """번호 붙은 줄 + 바로 아래 '↳ 관련' 줄. 같은 목록 안에 있는 관련 묶음만 붙이고, 아니면 따로 번호"""
+    inlist = {id(g) for g in groups}
+    main = [g for g in groups if not (g.get("related_to") and id(g["related_to"]) in inlist)]
+    out = []
+    for i, g in enumerate(main, 1):
+        rel = [r for r in g.get("related", []) if id(r) in inlist]
+        out.append("\n".join([line(i, g)] + [related_line(r) for r in rel]))
+    return out, len(main)
 
 
 # ── 상태 ──
@@ -620,14 +753,15 @@ def main():
     show_new, show_follow = new_groups, follow_groups   # 개수 제한 없이 전부 (길면 메시지만 나눠 보냄)
 
     # 6) 메시지
+    new_blocks, n_new = render(show_new)
+    follow_blocks, n_follow = render(show_follow)
     head = (f"🛡 <b>개인정보 유출 기사</b> {now.strftime('%m/%d %H:%M')}\n"
             f"<i>{since.astimezone(KST).strftime('%m/%d %H:%M')} 이후 · "
-            f"새 사건 {len(new_groups)}건 · 후속 {len(follow_groups)}건</i>")
-    blocks = [head]
-    blocks += [line(i, g) for i, g in enumerate(show_new, 1)]
+            f"새 사건 {n_new}건 · 후속 {n_follow}건</i>")
+    blocks = [head] + new_blocks
     if show_follow:
         blocks.append("🔁 <b>후속 보도</b> (이미 공유한 사건의 새 소식)")
-        blocks += [line(i, g) for i, g in enumerate(show_follow, 1)]
+        blocks += follow_blocks
     if not show_new and not show_follow:
         blocks.append("새로 올라온 유출 기사가 없습니다.")
 
@@ -669,8 +803,8 @@ def main():
              "## 출처별 결과", "", "| 출처 | 결과 | 받은 기사 | 비고 |", "|---|---|---|---|"]
     lines += [f"| {n} | {r} | {c} | {note} |" for n, r, c, note in SOURCE_LOG]
     lines += ["", "## 새 사건", ""]
-    lines += [f"- {g['rep']['title']} ({g['rep']['src']}, 외 {len(g['items']) - 1}건)"
-              for g in new_groups] or ["없음"]
+    lines += [("  - ↳ 관련: " if g.get("related_to") else "- ") +
+              f"{g['rep']['title']} ({g['rep']['src']}, 외 {len(g['items']) - 1}건)" for g in new_groups] or ["없음"]
     lines += ["", "## 후속 보도", ""]
     lines += [f"- {g['rep']['title']} ({g['rep']['src']}, 외 {len(g['items']) - 1}건)"
               for g in follow_groups] or ["없음"]
